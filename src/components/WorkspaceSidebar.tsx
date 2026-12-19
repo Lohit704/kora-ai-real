@@ -3,15 +3,15 @@ import {
   Compass,
   Database,
   Home,
+  LogOut,
   MessageSquare,
   Plus,
   Search,
   Settings,
   Trash2,
-  User,
   X,
 } from 'lucide-react';
-import type { ConversationSummary, UserProfileOption } from '../types/app';
+import type { ConversationSummary } from '../types/app';
 
 export type WorkspaceTab = 'chat' | 'memories' | 'settings';
 
@@ -22,9 +22,11 @@ interface WorkspaceSidebarProps {
   onSelectTab: (tab: WorkspaceTab) => void;
   onBackToLanding: () => void;
   onStartTour: () => void;
-  userId: string;
-  profiles: UserProfileOption[];
-  onSwitchUser: (userId: string) => void;
+  userDisplayName: string;
+  userEmail: string;
+  userPhotoURL?: string | null;
+  emailVerified: boolean;
+  onSignOut: () => void;
   conversations: ConversationSummary[];
   activeConversationId: string | null;
   onSelectConversation: (id: string) => void;
@@ -49,9 +51,11 @@ export function WorkspaceSidebar({
   onSelectTab,
   onBackToLanding,
   onStartTour,
-  userId,
-  profiles,
-  onSwitchUser,
+  userDisplayName,
+  userEmail,
+  userPhotoURL,
+  emailVerified,
+  onSignOut,
   conversations,
   activeConversationId,
   onSelectConversation,
@@ -59,8 +63,6 @@ export function WorkspaceSidebar({
   onDeleteConversation,
 }: WorkspaceSidebarProps) {
   const [searchQuery, setSearchQuery] = useState('');
-  const [customUserInput, setCustomUserInput] = useState('');
-  const [showCustomUser, setShowCustomUser] = useState(false);
 
   const filteredConversations = conversations.filter((conv) => {
     if (!searchQuery.trim()) return true;
@@ -70,15 +72,12 @@ export function WorkspaceSidebar({
     );
   });
 
-  const handleApplyCustomUser = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = customUserInput.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
-    if (cleaned) {
-      onSwitchUser(cleaned);
-      setCustomUserInput('');
-      setShowCustomUser(false);
-    }
-  };
+  const initials = (userDisplayName || userEmail || 'U')
+    .split(/\s+/)
+    .map((part) => part[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
 
   const sidebarContent = (
     <div className="flex flex-col h-full bg-white dark:bg-[#0B101D] border-r border-slate-200/90 dark:border-white/10">
@@ -191,57 +190,41 @@ export function WorkspaceSidebar({
         )}
       </div>
 
-      {/* Team Profile Switcher */}
+      {/* Signed-in Account Card */}
       <div className="px-3 py-3 border-t border-slate-200/80 dark:border-white/10 shrink-0">
-        <div className="flex items-center justify-between px-1 mb-2">
-          <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-            <User className="w-3.5 h-3.5 text-indigo-400" />
-            Team Profile
-          </span>
+        <div className="flex items-center gap-2.5 px-2 py-2 rounded-xl bg-[#F8F9FC] dark:bg-white/[0.04] border border-slate-200/70 dark:border-white/10">
+          {userPhotoURL ? (
+            <img
+              src={userPhotoURL}
+              alt={userDisplayName}
+              referrerPolicy="no-referrer"
+              className="w-8 h-8 rounded-lg object-cover shrink-0"
+            />
+          ) : (
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-600 to-indigo-600 text-white text-xs font-bold flex items-center justify-center shrink-0">
+              {initials}
+            </div>
+          )}
+
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+              {userDisplayName}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              {userEmail || (emailVerified ? 'Verified account' : 'Verify email')}
+            </div>
+          </div>
+
           <button
             type="button"
-            onClick={() => setShowCustomUser((v) => !v)}
-            className="text-[11px] font-medium text-blue-600 dark:text-orange-300 hover:underline cursor-pointer"
+            onClick={onSignOut}
+            aria-label="Sign out"
+            title="Sign out"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer shrink-0"
           >
-            {showCustomUser ? 'Cancel' : 'Custom ID'}
+            <LogOut className="w-3.5 h-3.5" />
           </button>
         </div>
-
-        {showCustomUser ? (
-          <form onSubmit={handleApplyCustomUser} className="flex gap-1.5">
-            <input
-              type="text"
-              value={customUserInput}
-              onChange={(e) => setCustomUserInput(e.target.value)}
-              placeholder="e.g. sales-team"
-              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-white/15 bg-[#F8F9FC] dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
-            />
-            <button
-              type="submit"
-              className="px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold cursor-pointer"
-            >
-              Use
-            </button>
-          </form>
-        ) : (
-          <select
-            aria-label="Active team profile"
-            value={userId}
-            onChange={(e) => onSwitchUser(e.target.value)}
-            className="w-full px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-white/10 bg-[#F8F9FC] dark:bg-white/[0.04] text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
-          >
-            {profiles.map((p) => (
-              <option key={p.id} value={p.id} className="dark:bg-[#0B101D]">
-                {p.label} ({p.role})
-              </option>
-            ))}
-            {!profiles.some((p) => p.id === userId) && (
-              <option value={userId} className="dark:bg-[#0B101D]">
-                Custom: {userId}
-              </option>
-            )}
-          </select>
-        )}
       </div>
 
       {/* Workspace Navigation Footer */}

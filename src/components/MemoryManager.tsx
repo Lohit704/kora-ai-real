@@ -24,6 +24,7 @@ import {
 
 interface MemoryManagerProps {
   userId: string;
+  userEmail?: string;
   activeBankId: string;
   onChangeBank: (bankId: string) => void;
   onOpenSidebar: () => void;
@@ -60,6 +61,7 @@ const CATEGORIES: Array<{
 
 export function MemoryManager({
   userId,
+  userEmail,
   activeBankId,
   onChangeBank,
   onOpenSidebar,
@@ -116,7 +118,36 @@ export function MemoryManager({
   };
 
   useEffect(() => {
-    loadData(activeBankId);
+    setMemories([]);
+    setBanks([]);
+    setActiveSearchLabel(null);
+    setConfirmClear(false);
+    setError(null);
+    let cancelled = false;
+    setLoading(true);
+
+    Promise.all([
+      fetchMemoryBanks(userId),
+      retrieveMemories(userId, activeBankId),
+    ])
+      .then(([bankRes, memRes]) => {
+        if (cancelled) return;
+        setStatus(bankRes.status);
+        onStatusUpdate(bankRes.status);
+        setBanks(bankRes.banks);
+        setMemories(memRes.memories);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : 'Unable to load memory bank.');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [userId, activeBankId]);
 
   const handleSaveMemory = async (e: React.FormEvent) => {
@@ -223,7 +254,13 @@ export function MemoryManager({
               Institutional Memory Bank
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Profile: <span className="font-mono text-indigo-400">{userId}</span> · Bank:{' '}
+              {userEmail ? (
+                <>
+                  Account: <span className="font-medium text-indigo-400">{userEmail}</span> · Bank:{' '}
+                </>
+              ) : (
+                <>Private Bank: </>
+              )}
               <span className="font-mono text-orange-300">{activeBankId}</span>
             </p>
           </div>

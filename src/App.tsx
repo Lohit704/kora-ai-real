@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
+import { Loader2 } from 'lucide-react';
 import type {
   AssistantSettings,
   Conversation,
   ConversationSummary,
   HindsightStatus,
   MemoryItem,
-  UserProfileOption,
 } from './types/app';
 import {
   createConversation,
@@ -18,6 +18,12 @@ import {
   saveSettings,
   sendStreamingChat,
 } from './lib/api';
+import {
+  loadUserPreferencesFromFirestore,
+  syncUserProfileToFirestore,
+} from './lib/firebase';
+import { useAuth, type AuthResult } from './components/AuthContext';
+import { AuthModal } from './components/AuthModal';
 import { LandingPage } from './components/LandingPage';
 import { WorkspaceSidebar, type WorkspaceTab } from './components/WorkspaceSidebar';
 import { ChatDashboard } from './components/ChatDashboard';
@@ -25,8 +31,31 @@ import { MemoryManager } from './components/MemoryManager';
 import { SettingsView } from './components/SettingsView';
 import { TOUR_STEPS, TourGuide } from './components/TourGuide';
 
+interface PendingAction {
+  tab: WorkspaceTab;
+  prompt?: string;
+}
+
+const TOUR_SEEN_PREFIX = 'kora_tour_seen_v1_';
+
+function hasSeenTour(uid: string): boolean {
+  try {
+    return localStorage.getItem(`${TOUR_SEEN_PREFIX}${uid}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function markTourSeen(uid: string): void {
+  try {
+    localStorage.setItem(`${TOUR_SEEN_PREFIX}${uid}`, '1');
+  } catch {
+    // Ignore storage quota or privacy-mode errors
+  }
+}
+
 const DEFAULT_SETTINGS: AssistantSettings = {
-  userId: 'alex-chen',
+  userId: '',
   model: 'gemini-3.5-flash-lite',
   thinkingDepth: 'low',
   systemInstruction:
@@ -37,29 +66,20 @@ const DEFAULT_SETTINGS: AssistantSettings = {
 };
 
 export default function App() {
+  const { user, authReady, resendVerification, refreshUser, logout } = useAuth();
+  const userId = user?.uid || '';
+
   const [viewMode, setViewMode] = useState<'landing' | 'workspace'>('landing');
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('chat');
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  // Interactive step-by-step guided tour state
-  const [tourActive, setTourActive] = useState(true);
-  const [tourStep, setTourStep] = useState(0);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'signin' | 'signup'>('signin');
+  const pendingActionRef = useRef<PendingAction | null>(null);
 
-  const [userId, setUserId] = useState('alex-chen');
-  const [profiles, setProfiles] = useState<UserProfileOption[]>([
-    {
-      id: 'alex-chen',
-      label: 'Alex Chen',
-      role: 'Product Engineer',
-      defaultBankId: 'personal-workspace',
-    },
-    {
-      id: 'maya-patel',
-      label: 'Maya Patel',
-      role: 'Research Lead',
-      defaultBankId: 'research-vault',
-    },
-  ]);
+  // Interactive step-by-step guided tour state
+  const [tourActive, setTourActive] = useState(false);
+  const [tourStep, setTourStep] = useState(0);
 
   const [geminiConfigured, setGeminiConfigured] = useState(true);
   const [hindsightStatus, setHindsightStatus] = useState<HindsightStatus | null>(null);
@@ -80,45 +100,90 @@ export default function App() {
   const [initialDraft, setInitialDraft] = useState<string | undefined>(undefined);
 
   const abortRef = useRef<AbortController | null>(null);
+  const autoTourTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (autoTourTimerRef.current) clearTimeout(autoTourTimerRef.current);
+    };
+  }, []);
+
+  const userDisplayName = user?.displayName || user?.email?.split('@')[0] || 'Member';
+  const userEmail = user?.email || '';
+  const userPhotoURL = user?.photoURL || null;
+  const emailVerified = Boolean(user?.emailVerified);
 
   // Sync theme on <html>
   useEffect(() => {
     document.documentElement.classList.toggle('dark', settings.theme === 'dark');
   }, [settings.theme]);
 
-  // Synchronize view & tab with current guided tour step
-  const syncViewForTourStep = useCallback((stepIdx: number) => {
-    if (stepIdx === 0) {
-      setViewMode('landing');
-    } else if (stepIdx === 1) {
-      setViewMode('workspace');
-      setActiveTab('chat');
-      if (window.innerWidth < 1024) setSidebarOpen(true);
-    } else if (stepIdx === 2) {
-      setViewMode('workspace');
-      setActiveTab('chat');
-      setSidebarOpen(false);
-    } else if (stepIdx === 3) {
-      setViewMode('workspace');
-      setActiveTab('memories');
-      setSidebarOpen(false);
-    } else if (stepIdx === 4) {
-      setViewMode('workspace');
-      setActiveTab('settings');
-      setSidebarOpen(false);
-    }
-  }, []);
+  const openAuthModal = useCallback(
+    (mode: 'signin' | 'signup' = 'signin', pending?: PendingAction) => {
+      if (pending) {
+        pendingActionRef.current = pending;
+      }
+      setAuthModalMode(mode);
+      setAuthModalOpen(true);
+    },
+    []
+  );
 
-  const handleStartTour = () => {
-    setTourStep(0);
-    syncViewForTourStep(0);
+  // Synchronize view & tab with current guided tour step
+  const syncViewForTourStep = useCallback(
+    (stepIdx: number) => {
+      if (stepIdx === 0) {
+        setViewMode('landing');
+        return;
+      }
+      if (!user) {
+        setTourActive(false);
+        openAuthModal('signin', { tab: stepIdx === 3 ? 'memories' : stepIdx === 4 ? 'settings' : 'chat' });
+        return;
+      }
+      if (stepIdx === 1) {
+        setViewMode('workspace');
+        setActiveTab('chat');
+        if (window.innerWidth < 1024) setSidebarOpen(true);
+      } else if (stepIdx === 2) {
+        setViewMode('workspace');
+        setActiveTab('chat');
+        setSidebarOpen(false);
+      } else if (stepIdx === 3) {
+        setViewMode('workspace');
+        setActiveTab('memories');
+        setSidebarOpen(false);
+      } else if (stepIdx === 4) {
+        setViewMode('workspace');
+        setActiveTab('settings');
+        setSidebarOpen(false);
+      }
+    },
+    [user, openAuthModal]
+  );
+
+  const handleCloseTour = useCallback(() => {
+    setTourActive(false);
+    if (user?.uid) {
+      markTourSeen(user.uid);
+    }
+  }, [user]);
+
+  const handleStartTour = (startStep = 0) => {
+    if (autoTourTimerRef.current) {
+      clearTimeout(autoTourTimerRef.current);
+      autoTourTimerRef.current = null;
+    }
+    const targetStep = startStep >= 0 && startStep < TOUR_STEPS.length ? startStep : 0;
+    setTourStep(targetStep);
+    syncViewForTourStep(targetStep);
     setTourActive(true);
   };
 
   const handleNextTourStep = () => {
     const next = tourStep + 1;
     if (next >= TOUR_STEPS.length) {
-      setTourActive(false);
+      handleCloseTour();
       return;
     }
     setTourStep(next);
@@ -131,58 +196,183 @@ export default function App() {
     syncViewForTourStep(prev);
   };
 
-  // Initial health hydration
+  // Public health hydration on mount
   useEffect(() => {
     fetchHealth()
       .then((res) => {
         setGeminiConfigured(res.geminiConfigured);
         setHindsightStatus(res.hindsight);
-        if (res.profiles.length > 0) setProfiles(res.profiles);
       })
       .catch(() => {
         // Ignore transient startup checks
       });
   }, []);
 
-  const hydrateUserWorkspace = useCallback(async (targetUserId: string) => {
-    try {
-      const [settingsRes, convRes] = await Promise.all([
-        fetchSettings(targetUserId),
-        fetchConversations(targetUserId),
-      ]);
-      setSettings(settingsRes.settings);
-      setConversations(convRes.conversations);
-
-      if (convRes.conversations.length > 0) {
-        const firstId = convRes.conversations[0].id;
-        const full = await fetchConversation(targetUserId, firstId);
-        setActiveConversation(full.conversation);
-      } else {
-        setActiveConversation(null);
-      }
-    } catch (err) {
-      setChatError(err instanceof Error ? err.message : 'Unable to load workspace state.');
-    }
-  }, []);
-
+  // Hydrate authenticated user's workspace & sync preferences with Firestore
   useEffect(() => {
-    hydrateUserWorkspace(userId);
-  }, [userId, hydrateUserWorkspace]);
+    if (!authReady) return;
+
+    if (!user) {
+      abortRef.current?.abort();
+      if (autoTourTimerRef.current) {
+        clearTimeout(autoTourTimerRef.current);
+        autoTourTimerRef.current = null;
+      }
+      setTourActive(false);
+      setIsStreaming(false);
+      setStreamingText('');
+      setStreamingMemories([]);
+      setConversations([]);
+      setActiveConversation(null);
+      setSettings(DEFAULT_SETTINGS);
+      setChatError(null);
+      setViewMode('landing');
+      return;
+    }
+
+    let cancelled = false;
+
+    const hydrate = async () => {
+      try {
+        const [settingsRes, convRes] = await Promise.all([
+          fetchSettings(user.uid),
+          fetchConversations(user.uid),
+        ]);
+        if (cancelled) return;
+
+        let effectiveSettings = settingsRes.settings;
+
+        if (user.emailVerified) {
+          try {
+            const cloudPrefs = await loadUserPreferencesFromFirestore(user);
+            if (!cancelled && cloudPrefs) {
+              const mergedPatch: Partial<Omit<AssistantSettings, 'userId'>> = {};
+              if (cloudPrefs.activeBankId) mergedPatch.activeBankId = cloudPrefs.activeBankId;
+              if (cloudPrefs.model) mergedPatch.model = cloudPrefs.model;
+              if (cloudPrefs.thinkingDepth) mergedPatch.thinkingDepth = cloudPrefs.thinkingDepth;
+              if (cloudPrefs.systemInstruction !== undefined) {
+                mergedPatch.systemInstruction = cloudPrefs.systemInstruction;
+              }
+              if (typeof cloudPrefs.autoRecallMemory === 'boolean') {
+                mergedPatch.autoRecallMemory = cloudPrefs.autoRecallMemory;
+              }
+              if (cloudPrefs.theme) mergedPatch.theme = cloudPrefs.theme;
+
+              if (Object.keys(mergedPatch).length > 0) {
+                const updated = await saveSettings(user.uid, mergedPatch);
+                if (!cancelled) effectiveSettings = updated.settings;
+              }
+            }
+            if (!cancelled) {
+              await syncUserProfileToFirestore(user, effectiveSettings);
+            }
+          } catch {
+            // Non-fatal: keep server workspace functional if Firestore sync fails
+          }
+        }
+
+        if (cancelled) return;
+        setSettings(effectiveSettings);
+        setConversations(convRes.conversations);
+
+        if (convRes.conversations.length > 0) {
+          const firstId = convRes.conversations[0].id;
+          const full = await fetchConversation(user.uid, firstId);
+          if (!cancelled) setActiveConversation(full.conversation);
+        } else {
+          setActiveConversation(null);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setChatError(err instanceof Error ? err.message : 'Unable to load workspace state.');
+        }
+      }
+    };
+
+    hydrate();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user]);
+
+  const navigateWorkspace = useCallback(
+    (tab: WorkspaceTab, prompt?: string) => {
+      setViewMode('workspace');
+      setActiveTab(tab);
+      if (prompt) {
+        setActiveConversation(null);
+        setInitialDraft(prompt);
+      }
+      if (tourActive && tourStep === 0 && tab === 'chat') {
+        setTourStep(1);
+        if (window.innerWidth < 1024) setSidebarOpen(true);
+      }
+    },
+    [tourActive, tourStep]
+  );
 
   const handleOpenWorkspace = (prompt?: string) => {
-    setViewMode('workspace');
-    setActiveTab('chat');
-    if (prompt) {
-      setActiveConversation(null);
-      setInitialDraft(prompt);
+    if (!user) {
+      openAuthModal('signin', { tab: 'chat', prompt });
+      return;
     }
-    if (tourActive && tourStep === 0) {
-      setTourStep(1);
-      if (window.innerWidth < 1024) setSidebarOpen(true);
+    navigateWorkspace('chat', prompt);
+  };
+
+  const handleOpenMemoriesFromLanding = () => {
+    if (!user) {
+      openAuthModal('signin', { tab: 'memories' });
+      return;
+    }
+    navigateWorkspace('memories');
+  };
+
+  const handleOpenSettingsFromLanding = () => {
+    if (!user) {
+      openAuthModal('signin', { tab: 'settings' });
+      return;
+    }
+    navigateWorkspace('settings');
+  };
+
+  const handleAuthSuccess = (result: AuthResult) => {
+    const pending = pendingActionRef.current;
+    pendingActionRef.current = null;
+    if (pending) {
+      navigateWorkspace(pending.tab, pending.prompt);
+    } else {
+      navigateWorkspace('chat');
+    }
+
+    // Show guided tour automatically ONLY once right after first sign-up
+    if (result.isNewUser && result.uid && !hasSeenTour(result.uid)) {
+      markTourSeen(result.uid);
+      if (autoTourTimerRef.current) clearTimeout(autoTourTimerRef.current);
+      autoTourTimerRef.current = setTimeout(() => {
+        setTourStep(1);
+        setActiveTab('chat');
+        if (window.innerWidth < 1024) setSidebarOpen(true);
+        setTourActive(true);
+      }, 350);
+    } else {
+      setTourActive(false);
     }
   };
 
+  const handleSignOut = async () => {
+    abortRef.current?.abort();
+    if (autoTourTimerRef.current) {
+      clearTimeout(autoTourTimerRef.current);
+      autoTourTimerRef.current = null;
+    }
+    setTourActive(false);
+    pendingActionRef.current = null;
+    await logout();
+  };
+
   const handleNewConversation = async () => {
+    if (!userId) return;
     setChatError(null);
     try {
       const res = await createConversation(userId, settings.activeBankId);
@@ -199,6 +389,7 @@ export default function App() {
   };
 
   const handleSelectConversation = async (id: string) => {
+    if (!userId) return;
     setChatError(null);
     try {
       const res = await fetchConversation(userId, id);
@@ -209,6 +400,7 @@ export default function App() {
   };
 
   const handleDeleteConversation = async (id: string) => {
+    if (!userId) return;
     try {
       await removeConversation(userId, id);
       setConversations((prev) => prev.filter((c) => c.id !== id));
@@ -221,14 +413,30 @@ export default function App() {
   };
 
   const handleSaveSettings = async (patch: Partial<Omit<AssistantSettings, 'userId'>>) => {
+    if (!userId) return;
     const res = await saveSettings(userId, patch);
     setSettings(res.settings);
+    if (user?.emailVerified) {
+      try {
+        await syncUserProfileToFirestore(user, res.settings);
+      } catch {
+        // Non-fatal: server preference saved
+      }
+    }
   };
 
   const handleChangeBank = async (bankId: string) => {
+    if (!userId) return;
     try {
       const res = await saveSettings(userId, { activeBankId: bankId });
       setSettings(res.settings);
+      if (user?.emailVerified) {
+        try {
+          await syncUserProfileToFirestore(user, res.settings);
+        } catch {
+          // Non-fatal
+        }
+      }
     } catch (err) {
       setChatError(err instanceof Error ? err.message : 'Failed to switch memory bank.');
     }
@@ -239,6 +447,11 @@ export default function App() {
     useMemory: boolean,
     mode: 'auto' | 'ingest' | 'chat' = 'auto'
   ) => {
+    if (!userId) {
+      openAuthModal('signin', { tab: 'chat', prompt });
+      return;
+    }
+
     setChatError(null);
     setLastPromptAttempt({ prompt, useMemory, mode });
     setIsStreaming(true);
@@ -346,10 +559,23 @@ export default function App() {
     }
   };
 
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-[#070A12] text-slate-200 flex items-center justify-center">
+        <div className="flex flex-col items-center gap-3">
+          <span className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 via-violet-500 to-orange-500 flex items-center justify-center text-white font-display text-lg font-bold shadow-lg shadow-indigo-500/25">
+            K
+          </span>
+          <Loader2 className="w-4 h-4 text-indigo-400 animate-spin" />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <>
       <AnimatePresence mode="wait">
-        {viewMode === 'landing' ? (
+        {viewMode === 'landing' || !user ? (
           <motion.div
             key="landing"
             initial={{ opacity: 0, y: 6 }}
@@ -360,16 +586,13 @@ export default function App() {
             <LandingPage
               geminiConfigured={geminiConfigured}
               hindsightStatus={hindsightStatus}
+              isAuthenticated={Boolean(user)}
+              userName={user?.displayName || user?.email || null}
+              onOpenAuth={(mode = 'signin') => openAuthModal(mode)}
               onOpenWorkspace={handleOpenWorkspace}
-              onOpenMemories={() => {
-                setViewMode('workspace');
-                setActiveTab('memories');
-              }}
-              onOpenSettings={() => {
-                setViewMode('workspace');
-                setActiveTab('settings');
-              }}
-              onStartTour={handleStartTour}
+              onOpenMemories={handleOpenMemoriesFromLanding}
+              onOpenSettings={handleOpenSettingsFromLanding}
+              onStartTour={() => handleStartTour(0)}
             />
           </motion.div>
         ) : (
@@ -387,13 +610,12 @@ export default function App() {
               activeTab={activeTab}
               onSelectTab={setActiveTab}
               onBackToLanding={() => setViewMode('landing')}
-              onStartTour={handleStartTour}
-              userId={userId}
-              profiles={profiles}
-              onSwitchUser={(nextUserId) => {
-                setUserId(nextUserId);
-                setChatError(null);
-              }}
+              onStartTour={() => handleStartTour(1)}
+              userDisplayName={userDisplayName}
+              userEmail={userEmail}
+              userPhotoURL={userPhotoURL}
+              emailVerified={emailVerified}
+              onSignOut={handleSignOut}
               conversations={conversations}
               activeConversationId={activeConversation?.id || null}
               onSelectConversation={handleSelectConversation}
@@ -445,6 +667,7 @@ export default function App() {
                   >
                     <MemoryManager
                       userId={userId}
+                      userEmail={userEmail}
                       activeBankId={settings.activeBankId}
                       onChangeBank={handleChangeBank}
                       onOpenSidebar={() => setSidebarOpen(true)}
@@ -472,8 +695,14 @@ export default function App() {
                       settings={settings}
                       hindsightStatus={hindsightStatus}
                       geminiConfigured={geminiConfigured}
+                      userDisplayName={userDisplayName}
+                      userEmail={userEmail}
+                      emailVerified={emailVerified}
+                      onResendVerification={resendVerification}
+                      onRefreshVerification={refreshUser}
+                      onSignOut={handleSignOut}
                       onOpenSidebar={() => setSidebarOpen(true)}
-                      onStartTour={handleStartTour}
+                      onStartTour={() => handleStartTour(1)}
                       onSaveSettings={handleSaveSettings}
                     />
                   </motion.div>
@@ -484,13 +713,24 @@ export default function App() {
         )}
       </AnimatePresence>
 
+      {/* Sign In / Create Account / Google Auth Modal */}
+      <AuthModal
+        open={authModalOpen}
+        initialMode={authModalMode}
+        onClose={() => {
+          setAuthModalOpen(false);
+          pendingActionRef.current = null;
+        }}
+        onSuccess={handleAuthSuccess}
+      />
+
       {/* Step-by-Step Interactive Spotlight Guide */}
       <TourGuide
         active={tourActive}
         stepIndex={tourStep}
         onNext={handleNextTourStep}
         onPrev={handlePrevTourStep}
-        onClose={() => setTourActive(false)}
+        onClose={handleCloseTour}
       />
     </>
   );

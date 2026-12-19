@@ -24,37 +24,16 @@ const stagingStore: SessionStagingStore = {
   memories: new Map(),
 };
 
-const DEFAULT_BANKS_BY_USER: Record<string, Array<{ id: string; name: string; description: string }>> = {
-  'alex-chen': [
-    {
-      id: 'personal-workspace',
-      name: 'Personal Workspace',
-      description: 'Core preferences, coding stack, and communication style for Alex Chen.',
-    },
-    {
-      id: 'product-launch',
-      name: 'Q4 Product Launch',
-      description: 'Roadmap notes, launch milestones, and architectural decisions.',
-    },
-  ],
-  'maya-patel': [
-    {
-      id: 'research-vault',
-      name: 'Research Vault',
-      description: 'Literature summaries, experiment findings, and citations for Maya Patel.',
-    },
-    {
-      id: 'design-systems',
-      name: 'Design Systems',
-      description: 'Typography tokens, color accessibility standards, and UI notes.',
-    },
-  ],
+const DEFAULT_BANK_TEMPLATE = {
+  id: 'personal-workspace',
+  name: 'Personal Workspace',
+  description: 'Your private, isolated long-term memory bank.',
 };
 
 function getConfig() {
   const apiUrl = (process.env.HINDSIGHT_API_URL || '').trim().replace(/\/+$/, '');
   const apiKey = (process.env.HINDSIGHT_API_KEY || '').trim();
-  const defaultBankId = (process.env.HINDSIGHT_DEFAULT_BANK_ID || 'personal-workspace').trim();
+  const defaultBankId = 'personal-workspace';
 
   let validUrl = false;
   if (apiUrl) {
@@ -85,31 +64,16 @@ function ensureUserBanks(userId: string): MemoryBank[] {
   }
 
   const now = new Date().toISOString();
-  const cfg = getConfig();
-  const templates = [...(DEFAULT_BANKS_BY_USER[userId] || [
+  const banks: MemoryBank[] = [
     {
-      id: 'personal-workspace',
-      name: 'Personal Workspace',
-      description: `Isolated long-term memory bank for ${userId}.`,
+      id: DEFAULT_BANK_TEMPLATE.id,
+      userId,
+      name: DEFAULT_BANK_TEMPLATE.name,
+      description: DEFAULT_BANK_TEMPLATE.description,
+      createdAt: now,
+      memoryCount: 0,
     },
-  ])];
-
-  if (cfg.defaultBankId && !templates.some((t) => t.id === cfg.defaultBankId)) {
-    templates.unshift({
-      id: cfg.defaultBankId,
-      name: `Primary Bank (${cfg.defaultBankId})`,
-      description: 'Default Hindsight memory bank configured in your workspace environment.',
-    });
-  }
-
-  const banks: MemoryBank[] = templates.map((tpl) => ({
-    id: tpl.id,
-    userId,
-    name: tpl.name,
-    description: tpl.description,
-    createdAt: now,
-    memoryCount: 0,
-  }));
+  ];
 
   stagingStore.banks.set(userId, banks);
   return banks;
@@ -194,11 +158,9 @@ export function getHindsightStatus(): HindsightStatus {
 }
 
 function toRemoteBankId(userId: string, bankId: string): string {
-  const cfg = getConfig();
-  if (cfg.defaultBankId && bankId === cfg.defaultBankId && bankId !== 'personal-workspace') {
-    return bankId;
-  }
-  return `${userId}--${bankId}`;
+  const safeUser = userId.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  const safeBank = bankId.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'personal-workspace';
+  return `${safeUser}--${safeBank}`;
 }
 
 function normalizeRemoteCategory(raw: unknown): MemoryItem['category'] {
@@ -248,7 +210,6 @@ export async function listMemoryBanks(userId: string): Promise<{
 }> {
   const status = getHindsightStatus();
   const baseBanks = syncBankCounts(userId);
-  const cfg = getConfig();
 
   if (status.connected) {
     try {
@@ -257,7 +218,7 @@ export async function listMemoryBanks(userId: string): Promise<{
       }>('/v1/default/banks', { method: 'GET' }, 5000);
 
       if (Array.isArray(remote.banks)) {
-        const prefix = `${userId}--`;
+        const prefix = `${userId.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '')}--`;
         const merged = new Map<string, MemoryBank>();
 
         for (const tpl of baseBanks) {
@@ -266,12 +227,11 @@ export async function listMemoryBanks(userId: string): Promise<{
 
         for (const rb of remote.banks) {
           const rawId = typeof rb.bank_id === 'string' ? rb.bank_id : String(rb.id || '');
-          if (!rawId) continue;
+          if (!rawId || !rawId.startsWith(prefix)) continue;
 
-          const isDefaultDirect = Boolean(cfg.defaultBankId && rawId === cfg.defaultBankId);
-          if (!rawId.startsWith(prefix) && !isDefaultDirect) continue;
+          const localId = rawId.slice(prefix.length);
+          if (!localId) continue;
 
-          const localId = isDefaultDirect ? rawId : rawId.slice(prefix.length);
           const existing = merged.get(localId);
           merged.set(localId, {
             id: localId,
@@ -284,7 +244,7 @@ export async function listMemoryBanks(userId: string): Promise<{
               (typeof rb.mission === 'string' && rb.mission) ||
               (typeof rb.background === 'string' && rb.background) ||
               existing?.description ||
-              `Hindsight memory bank for ${userId}`,
+              'Your private, isolated long-term memory bank.',
             createdAt:
               (typeof rb.created_at === 'string' && rb.created_at) ||
               existing?.createdAt ||

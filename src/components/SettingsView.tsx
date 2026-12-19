@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, Compass, Menu, Moon, ShieldCheck, Sun } from 'lucide-react';
+import { Check, Compass, LogOut, Menu, Moon, ShieldCheck, Sun, User } from 'lucide-react';
 import type {
   AssistantSettings,
   GeminiModelId,
@@ -12,6 +12,12 @@ interface SettingsViewProps {
   settings: AssistantSettings;
   hindsightStatus: HindsightStatus | null;
   geminiConfigured: boolean;
+  userDisplayName: string;
+  userEmail: string;
+  emailVerified: boolean;
+  onResendVerification: () => Promise<void>;
+  onRefreshVerification: () => Promise<void>;
+  onSignOut: () => void;
   onOpenSidebar: () => void;
   onStartTour: () => void;
   onSaveSettings: (patch: Partial<Omit<AssistantSettings, 'userId'>>) => Promise<void>;
@@ -21,6 +27,12 @@ export function SettingsView({
   settings,
   hindsightStatus,
   geminiConfigured,
+  userDisplayName,
+  userEmail,
+  emailVerified,
+  onResendVerification,
+  onRefreshVerification,
+  onSignOut,
   onOpenSidebar,
   onStartTour,
   onSaveSettings,
@@ -32,6 +44,7 @@ export function SettingsView({
   const [theme, setTheme] = useState<ThemeMode>(settings.theme);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [verifyMsg, setVerifyMsg] = useState<string | null>(null);
 
   useEffect(() => {
     setModel(settings.model);
@@ -76,7 +89,7 @@ export function SettingsView({
               Workspace Preferences
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Profile: <span className="font-mono text-indigo-400">{settings.userId}</span>
+              Account: <span className="font-medium text-indigo-400">{userEmail || userDisplayName}</span>
             </p>
           </div>
         </div>
@@ -250,8 +263,71 @@ export function SettingsView({
             </div>
           </form>
 
-          {/* Clean Business Service Overview (no developer setup clutter) */}
+          {/* Account & Service Overview */}
           <div className="lg:col-span-5 space-y-5">
+            <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0D1322] p-6 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <User className="w-4 h-4 text-indigo-400" />
+                  <h3 className="font-display text-sm font-bold text-slate-950 dark:text-white">
+                    Account
+                  </h3>
+                </div>
+                <span className="text-[11px] font-medium text-emerald-500 dark:text-emerald-400">
+                  {emailVerified ? 'Verified' : 'Unverified email'}
+                </span>
+              </div>
+
+              <div className="text-xs space-y-1">
+                <div className="font-semibold text-slate-900 dark:text-white">{userDisplayName}</div>
+                <div className="text-slate-500 dark:text-slate-400 truncate">{userEmail}</div>
+              </div>
+
+              {!emailVerified && (
+                <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-300/60 dark:border-amber-500/30 text-xs text-amber-900 dark:text-amber-200 space-y-2">
+                  <p className="leading-relaxed">
+                    Verify your email address to enable cloud preference sync across devices.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await onResendVerification();
+                          setVerifyMsg('Verification email sent.');
+                        } catch {
+                          setVerifyMsg('Please wait before requesting another link.');
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-amber-600 text-white font-semibold cursor-pointer"
+                    >
+                      Resend email
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await onRefreshVerification();
+                        setVerifyMsg('Status refreshed.');
+                      }}
+                      className="px-2.5 py-1 rounded-lg border border-amber-400/50 font-semibold cursor-pointer"
+                    >
+                      I verified
+                    </button>
+                  </div>
+                  {verifyMsg && <p className="text-[11px] opacity-80">{verifyMsg}</p>}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="w-full py-2 px-3 rounded-xl border border-slate-200 dark:border-white/15 hover:border-red-500/40 hover:text-red-400 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sign Out
+              </button>
+            </div>
+
             <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0D1322] p-6 space-y-4">
               <div className="flex items-center gap-2.5">
                 <ShieldCheck className="w-4 h-4 text-emerald-400" />

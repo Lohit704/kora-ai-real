@@ -37,14 +37,12 @@ export function getUserSettings(userId: string): AssistantSettings {
   const existing = settingsByUser.get(userId);
   if (existing) return existing;
 
-  const profile = USER_PROFILES.find((p) => p.id === userId);
-  const envDefaultBank = (process.env.HINDSIGHT_DEFAULT_BANK_ID || '').trim();
   const initial: AssistantSettings = {
     userId,
     model: 'gemini-3.5-flash-lite',
     thinkingDepth: 'low',
     systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
-    activeBankId: envDefaultBank || profile?.defaultBankId || 'personal-workspace',
+    activeBankId: 'personal-workspace',
     autoRecallMemory: true,
     theme: 'dark',
   };

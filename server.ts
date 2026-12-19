@@ -1,8 +1,11 @@
 import 'dotenv/config';
 import crypto from 'crypto';
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { getApp, getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 import { createServer as createViteServer } from 'vite';
 import type { ChatMessage, GeminiModelId, MemoryItem, ThinkingDepth } from './src/types/app.ts';
 import {
@@ -39,16 +42,77 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// Initialize Firebase Admin for ID token verification only (requires no IAM role)
+let firebaseAdminReady = false;
+try {
+  const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  if (fs.existsSync(cfgPath)) {
+    const rawCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+    if (rawCfg.projectId && rawCfg.projectId !== 'remixed-project-id') {
+      if (!getApps().length) {
+        initializeApp({ projectId: rawCfg.projectId });
+      }
+      firebaseAdminReady = true;
+    }
+  }
+} catch (err) {
+  console.warn('[Auth] Firebase Admin token verifier unavailable:', err);
+}
+
+interface AuthedRequest extends express.Request {
+  authUid?: string;
+  authEmail?: string;
+}
+
 function sanitizeUserId(raw: unknown): string {
-  if (typeof raw !== 'string') return 'alex-chen';
-  const cleaned = raw.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
-  return cleaned || 'alex-chen';
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const hash = crypto.createHash('sha256').update(trimmed).digest('hex').slice(0, 16);
+  return `u_${hash}`;
 }
 
 function sanitizeBankId(raw: unknown, fallback: string): string {
   if (typeof raw !== 'string') return fallback;
   const cleaned = raw.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
   return cleaned || fallback;
+}
+
+async function requireAuth(
+  req: AuthedRequest,
+  res: express.Response,
+  next: express.NextFunction
+) {
+  if (!firebaseAdminReady) {
+    res.status(503).json({ error: 'Authentication service is not ready yet.' });
+    return;
+  }
+
+  const header = req.headers.authorization || '';
+  if (!header.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Please sign in to access your workspace.' });
+    return;
+  }
+
+  const idToken = header.slice(7).trim();
+  if (!idToken) {
+    res.status(401).json({ error: 'Authentication token missing. Please sign in again.' });
+    return;
+  }
+
+  try {
+    const decoded = await getAdminAuth(getApp()).verifyIdToken(idToken);
+    const scopedUid = sanitizeUserId(decoded.uid);
+    if (!scopedUid) {
+      res.status(401).json({ error: 'Invalid account identifier. Please sign in again.' });
+      return;
+    }
+    req.authUid = scopedUid;
+    req.authEmail = decoded.email;
+    next();
+  } catch {
+    res.status(401).json({ error: 'Your session expired or is invalid. Please sign in again.' });
+  }
 }
 
 async function startServer() {
@@ -67,18 +131,18 @@ async function startServer() {
     });
   });
 
-  // Settings endpoints
-  app.get('/api/settings', (req, res) => {
-    const userId = sanitizeUserId(req.query.userId);
+  // Settings endpoints (authenticated)
+  app.get('/api/settings', requireAuth, (req: AuthedRequest, res) => {
+    const userId = req.authUid!;
     res.json({
       settings: getUserSettings(userId),
       profiles: USER_PROFILES,
     });
   });
 
-  app.put('/api/settings', (req, res) => {
+  app.put('/api/settings', requireAuth, (req: AuthedRequest, res) => {
     const body = req.body || {};
-    const userId = sanitizeUserId(body.userId);
+    const userId = req.authUid!;
     const validModels: GeminiModelId[] = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
     const validDepths: ThinkingDepth[] = ['low', 'medium', 'high'];
 
@@ -102,15 +166,15 @@ async function startServer() {
     res.json({ settings: updated });
   });
 
-  // Conversation management endpoints
-  app.get('/api/conversations', (req, res) => {
-    const userId = sanitizeUserId(req.query.userId);
+  // Conversation management endpoints (authenticated)
+  app.get('/api/conversations', requireAuth, (req: AuthedRequest, res) => {
+    const userId = req.authUid!;
     res.json({ conversations: listConversations(userId) });
   });
 
-  app.post('/api/conversations', (req, res) => {
+  app.post('/api/conversations', requireAuth, (req: AuthedRequest, res) => {
     const body = req.body || {};
-    const userId = sanitizeUserId(body.userId);
+    const userId = req.authUid!;
     const settings = getUserSettings(userId);
     const bankId = sanitizeBankId(body.bankId, settings.activeBankId);
     const title = typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 80) : 'New conversation';
@@ -119,8 +183,8 @@ async function startServer() {
     res.status(201).json({ conversation });
   });
 
-  app.get('/api/conversations/:id', (req, res) => {
-    const userId = sanitizeUserId(req.query.userId);
+  app.get('/api/conversations/:id', requireAuth, (req: AuthedRequest, res) => {
+    const userId = req.authUid!;
     const conversation = getConversation(userId, req.params.id);
     if (!conversation) {
       res.status(404).json({ error: 'Conversation not found.' });
@@ -129,8 +193,8 @@ async function startServer() {
     res.json({ conversation });
   });
 
-  app.delete('/api/conversations/:id', (req, res) => {
-    const userId = sanitizeUserId(req.query.userId);
+  app.delete('/api/conversations/:id', requireAuth, (req: AuthedRequest, res) => {
+    const userId = req.authUid!;
     const deleted = deleteConversation(userId, req.params.id);
     if (!deleted) {
       res.status(404).json({ error: 'Conversation not found.' });
@@ -139,16 +203,16 @@ async function startServer() {
     res.json({ deleted: true });
   });
 
-  app.delete('/api/conversations', (req, res) => {
-    const userId = sanitizeUserId(req.query.userId);
+  app.delete('/api/conversations', requireAuth, (req: AuthedRequest, res) => {
+    const userId = req.authUid!;
     clearUserConversations(userId);
     res.json({ cleared: true });
   });
 
-  // Modular Hindsight Memory & Bank endpoints
-  app.get('/api/banks', async (req, res, next) => {
+  // Modular Hindsight Memory & Bank endpoints (authenticated)
+  app.get('/api/banks', requireAuth, async (req: AuthedRequest, res, next) => {
     try {
-      const userId = sanitizeUserId(req.query.userId);
+      const userId = req.authUid!;
       const data = await listMemoryBanks(userId);
       res.json(data);
     } catch (err) {
@@ -156,10 +220,10 @@ async function startServer() {
     }
   });
 
-  app.post('/api/banks', async (req, res, next) => {
+  app.post('/api/banks', requireAuth, async (req: AuthedRequest, res, next) => {
     try {
       const body = req.body || {};
-      const userId = sanitizeUserId(body.userId);
+      const userId = req.authUid!;
       const name = typeof body.name === 'string' ? body.name.trim() : '';
       const description = typeof body.description === 'string' ? body.description.trim() : '';
 
@@ -175,9 +239,9 @@ async function startServer() {
     }
   });
 
-  app.get('/api/memories', async (req, res, next) => {
+  app.get('/api/memories', requireAuth, async (req: AuthedRequest, res, next) => {
     try {
-      const userId = sanitizeUserId(req.query.userId);
+      const userId = req.authUid!;
       const settings = getUserSettings(userId);
       const bankId = sanitizeBankId(req.query.bankId, settings.activeBankId);
       const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
@@ -189,10 +253,10 @@ async function startServer() {
     }
   });
 
-  app.post('/api/memories', async (req, res, next) => {
+  app.post('/api/memories', requireAuth, async (req: AuthedRequest, res, next) => {
     try {
       const body = req.body || {};
-      const userId = sanitizeUserId(body.userId);
+      const userId = req.authUid!;
       const settings = getUserSettings(userId);
       const bankId = sanitizeBankId(body.bankId, settings.activeBankId);
       const content = typeof body.content === 'string' ? body.content.trim() : '';
@@ -211,14 +275,14 @@ async function startServer() {
     }
   });
 
-  app.post('/api/memories/search', async (req, res, next) => {
+  app.post('/api/memories/search', requireAuth, async (req: AuthedRequest, res, next) => {
     try {
       const body = req.body || {};
-      const userId = sanitizeUserId(body.userId);
+      const userId = req.authUid!;
       const settings = getUserSettings(userId);
       const bankId = sanitizeBankId(body.bankId, settings.activeBankId);
       const query = typeof body.query === 'string' ? body.query.trim() : '';
-      const limit = Math.min(Math.max(Number(body.limit) || 10, 1), 50);
+      const limit = Math.min(Math.max(Number(req.query.limit ?? body.limit) || 10, 1), 50);
 
       const result = await searchMemory(userId, bankId, query, limit);
       res.json(result);
@@ -227,9 +291,9 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/memories/:id', async (req, res, next) => {
+  app.delete('/api/memories/:id', requireAuth, async (req: AuthedRequest, res, next) => {
     try {
-      const userId = sanitizeUserId(req.query.userId);
+      const userId = req.authUid!;
       const settings = getUserSettings(userId);
       const bankId = sanitizeBankId(req.query.bankId, settings.activeBankId);
       const result = await deleteMemory(userId, bankId, req.params.id);
@@ -239,9 +303,9 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/memories', async (req, res, next) => {
+  app.delete('/api/memories', requireAuth, async (req: AuthedRequest, res, next) => {
     try {
-      const userId = sanitizeUserId(req.query.userId);
+      const userId = req.authUid!;
       const settings = getUserSettings(userId);
       const bankId = sanitizeBankId(req.query.bankId, settings.activeBankId);
       const result = await clearBankMemories(userId, bankId);
@@ -251,10 +315,10 @@ async function startServer() {
     }
   });
 
-  // Primary Gemini streaming chat endpoint (SSE)
-  app.post('/api/chat', async (req, res) => {
+  // Primary Gemini streaming chat endpoint (SSE, authenticated)
+  app.post('/api/chat', requireAuth, async (req: AuthedRequest, res) => {
     const body = req.body || {};
-    const userId = sanitizeUserId(body.userId);
+    const userId = req.authUid!;
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
 
     if (!prompt || prompt.length > 16000) {

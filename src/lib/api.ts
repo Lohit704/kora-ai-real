@@ -16,13 +16,28 @@ export interface HealthResponse {
   profiles: UserProfileOption[];
 }
 
+type TokenGetter = () => Promise<string | null>;
+
+let getAuthToken: TokenGetter = async () => null;
+
+export function setAuthTokenGetter(getter: TokenGetter) {
+  getAuthToken = getter;
+}
+
+async function buildAuthHeaders(extra?: HeadersInit): Promise<HeadersInit> {
+  const token = await getAuthToken();
+  return {
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(extra || {}),
+  };
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers = await buildAuthHeaders(init?.headers);
   const response = await fetch(url, {
     ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers || {}),
-    },
+    headers,
   });
 
   if (!response.ok) {
@@ -193,9 +208,10 @@ export async function sendStreamingChat(
   callbacks: StreamChatCallbacks,
   signal?: AbortSignal
 ): Promise<void> {
+  const headers = await buildAuthHeaders();
   const response = await fetch('/api/chat', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(params),
     signal,
   });

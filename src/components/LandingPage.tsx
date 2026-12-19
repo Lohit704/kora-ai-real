@@ -15,6 +15,9 @@ import { ResilientImage } from './ResilientImage';
 interface LandingPageProps {
   geminiConfigured: boolean;
   hindsightStatus: HindsightStatus | null;
+  isAuthenticated: boolean;
+  userName?: string | null;
+  onOpenAuth: (mode?: 'signin' | 'signup') => void;
   onOpenWorkspace: (initialPrompt?: string) => void;
   onOpenMemories: () => void;
   onOpenSettings: () => void;
@@ -43,6 +46,9 @@ const BUSINESS_STARTERS = [
 export function LandingPage({
   geminiConfigured,
   hindsightStatus,
+  isAuthenticated,
+  userName,
+  onOpenAuth,
   onOpenWorkspace,
   onOpenMemories,
   onOpenSettings,
@@ -109,15 +115,27 @@ export function LandingPage({
 
           {/* Zone 3: 1 Primary Action */}
           <div className="shrink-0">
-            <button
-              type="button"
-              data-tour="landing-launch"
-              onClick={() => onOpenWorkspace()}
-              className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-orange-500 animate-gradient-shift text-white text-sm font-semibold hover:brightness-110 transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0 shadow-lg shadow-indigo-600/25 cursor-pointer inline-flex items-center gap-2"
-            >
-              Open Workspace
-              <ArrowRight className="w-4 h-4" />
-            </button>
+            {isAuthenticated ? (
+              <button
+                type="button"
+                data-tour="landing-launch"
+                onClick={() => onOpenWorkspace()}
+                className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-orange-500 animate-gradient-shift text-white text-sm font-semibold hover:brightness-110 transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0 shadow-lg shadow-indigo-600/25 cursor-pointer inline-flex items-center gap-2"
+              >
+                {userName ? `Open (${userName.split(' ')[0]})` : 'Open Workspace'}
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-tour="landing-launch"
+                onClick={() => onOpenAuth('signin')}
+                className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-orange-500 animate-gradient-shift text-white text-sm font-semibold hover:brightness-110 transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0 shadow-lg shadow-indigo-600/25 cursor-pointer inline-flex items-center gap-2"
+              >
+                Sign In
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -155,10 +173,10 @@ export function LandingPage({
               <div className="flex flex-wrap items-center gap-4 mb-10">
                 <button
                   type="button"
-                  onClick={() => onOpenWorkspace()}
+                  onClick={() => (isAuthenticated ? onOpenWorkspace() : onOpenAuth('signup'))}
                   className="px-6 py-3.5 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-orange-500 animate-gradient-shift hover:brightness-110 text-white font-semibold text-sm shadow-xl shadow-indigo-600/25 transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0 inline-flex items-center gap-2 cursor-pointer"
                 >
-                  Start a Conversation
+                  {isAuthenticated ? 'Start a Conversation' : 'Get Started Free'}
                   <ArrowRight className="w-4 h-4" />
                 </button>
 
