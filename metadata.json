@@ -1,0 +1,6 @@
+{
+  "name": "Kora",
+  "description": "A modern AI conversational workspace powered by Google Gemini with a modular backend architecture prepared for Hindsight AI long-term memory.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
